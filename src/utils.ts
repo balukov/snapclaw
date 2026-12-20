@@ -10,7 +10,10 @@ import { STATE_DIR, WORKSPACE_DIR, GATEWAY_TOKEN, SETUP_PASSWORD } from "./confi
 // OPENCLAW_STATE_DIR / CODEX_HOME. On Railway, $HOME is the ephemeral
 // container layer — so without these links, agent memory and Codex
 // OAuth tokens silently die on every redeploy.
+// Only the Docker image sets SNAPCLAW_LINK_HOME: on a developer's machine
+// these are real folders, and replacing them loses their Codex login.
 export function ensurePersistentLinks(): void {
+  if (process.env.SNAPCLAW_LINK_HOME !== "1") return;
   const home = os.homedir();
   ensureSymlink(path.join(home, ".openclaw"), STATE_DIR);
   ensureSymlink(path.join(home, ".codex"), path.join(STATE_DIR, "codex-home"));
