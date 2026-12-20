@@ -79,6 +79,8 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
 EXPOSE 3000
 
 ENV NODE_ENV=production
+# Link ~/.openclaw and ~/.codex to the volume (src/utils.ts); never set this on a real machine.
+ENV SNAPCLAW_LINK_HOME=1
 
 ENTRYPOINT ["tini", "--", "docker-entrypoint.sh"]
 CMD ["node", "/snapclaw/dist/index.js"]
