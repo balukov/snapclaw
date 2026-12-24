@@ -119,8 +119,9 @@ Yes, just redeploy. Each release pins a tested OpenClaw version, so a redeploy
 updates SnapClaw and rebuilds the same known-good OpenClaw — it can't break your
 bot by pulling an untested OpenClaw out from under you. When a release moves to a
 newer OpenClaw, the first boot runs OpenClaw's state migration for you (about a
-minute); export a backup from the panel first, because an older release cannot
-read a migrated volume.
+minute). An older release cannot read a migrated volume, so SnapClaw saves a copy
+of the state on the volume before migrating; see
+[docs/UPGRADE-RECOVERY.md](docs/UPGRADE-RECOVERY.md) for how to go back to it.
 
 ### The Web UI says "pairing required"
 Open it from the panel's **Open Web UI** button once per browser. OpenClaw pairs
@@ -130,9 +131,10 @@ approve.
 ### Web search says "no provider is available"
 Redeploy. SnapClaw sets `tools.web.search.provider` to `codex` on boot unless you
 chose a provider yourself: searches run through your ChatGPT sign-in, no extra
-key. To use another provider (Brave, Tavily, …), set `tools.web.search.provider`
-in the config editor and add its key as a Railway variable (for example
-`BRAVE_API_KEY`); SnapClaw never overwrites a provider you set.
+key. To use another provider (Brave, Tavily, …), add its key as a Railway variable
+(for example `BRAVE_API_KEY`), run
+`openclaw config set tools.web.search.provider brave` in the panel's **Terminal**
+and press **Restart gateway**; SnapClaw never overwrites a provider you set.
 
 ## Credits
 
