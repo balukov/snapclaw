@@ -10,7 +10,7 @@ import {
   isConfigured,
   configPath,
 } from "./config.js";
-import { ensurePersistentLinks, runCmd, sleep, deepSet, redactSecrets } from "./utils.js";
+import { ensurePersistentLinks, runCmd, sleep, deepSet, redactSecrets, replaceFile } from "./utils.js";
 import { migrationAction, snapshotState, SNAPSHOT_DIR } from "./upgrade.js";
 
 let proc: ChildProcess | null = null;
@@ -40,16 +40,13 @@ function scheduleRestart(): void {
     if (isRunning() || stopping || !isConfigured()) return;
     // Route through ensure() so a concurrent proxied-request start is deduped
     // via the shared `starting` promise instead of double-spawning.
-    ensure().catch((err) => {
-      console.error("[gateway] auto-restart failed:", err);
-      scheduleRestart();
-    });
+    ensure().catch((err) => console.error("[gateway] auto-restart failed:", err));
   }, delay);
 }
 
-async function waitReady(timeoutMs = 20_000): Promise<boolean> {
+async function waitReady(self: ChildProcess, timeoutMs = 20_000): Promise<boolean> {
   const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
+  while (proc === self && Date.now() - start < timeoutMs) {
     try {
       const res = await fetch(`${GATEWAY_TARGET}/`, { method: "GET" });
       // A 4xx (e.g. 401 auth-required) still means the listener is up and
@@ -225,7 +222,7 @@ async function ensureConfig(): Promise<void> {
   } catch {}
 
   try {
-    fs.writeFileSync(configPath(), JSON.stringify(cfg, null, 2), "utf8");
+    replaceFile(configPath(), JSON.stringify(cfg, null, 2));
   } catch (err) {
     console.error(
       `[gateway] ensureConfig: failed to write config (${(err as Error).message})`,
@@ -305,15 +302,26 @@ async function migrateState(): Promise<boolean> {
   return true;
 }
 
+class VersionRefusedError extends Error {}
+
 // Single guarded entry point: concurrent callers (a proxied request via
 // ensure(), a restart(), the crash watchdog) all share one in-flight start
 // instead of double-spawning the gateway.
 export async function start(): Promise<void> {
   if (isRunning()) return;
   if (starting) return starting;
-  starting = startInternal().finally(() => {
-    starting = null;
-  });
+  let refused = false;
+  starting = startInternal()
+    .catch((err) => {
+      refused = err instanceof VersionRefusedError;
+      throw err;
+    })
+    .finally(() => {
+      starting = null;
+      // An exit during the start was ignored by scheduleRestart(): pick it up here.
+      // A version refusal stays down, retrying cannot fix it.
+      if (!proc && !stopping && !refused && isConfigured()) scheduleRestart();
+    });
   return starting;
 }
 
@@ -328,7 +336,7 @@ async function startInternal(): Promise<void> {
   clearStaleBrowserLocks();
 
   if (!(await migrateState())) {
-    throw new Error("OpenClaw is older than the version that migrated this volume");
+    throw new VersionRefusedError("OpenClaw is older than the version that migrated this volume");
   }
 
   // Auto-fix config issues (e.g. plugin schema changes across openclaw versions)
@@ -348,7 +356,7 @@ async function startInternal(): Promise<void> {
         }
       }
       if (modified) {
-        fs.writeFileSync(configPath(), JSON.stringify(cfg, null, 2), "utf8");
+        replaceFile(configPath(), JSON.stringify(cfg, null, 2));
         console.log("[gateway] config repaired");
       }
     }
@@ -395,7 +403,7 @@ async function startInternal(): Promise<void> {
     if (proc === self) proc = null;
   });
 
-  const ready = await waitReady();
+  const ready = await waitReady(self);
   if (ready) {
     consecutiveCrashes = 0; // healthy boot resets the backoff
   } else {
@@ -416,6 +424,7 @@ export async function stop(): Promise<void> {
     return;
   }
   const p = proc;
+  const inFlight = starting;
   proc = null;
   p.kill("SIGTERM");
   // Wait for the gateway (and its Chrome children) to exit gracefully
@@ -429,6 +438,9 @@ export async function stop(): Promise<void> {
       resolve();
     });
   });
+  // Killing a gateway that was still booting ends its start(); let that settle,
+  // or the next start() would join it and report a dead gateway as started.
+  await inFlight?.catch(() => {});
   stopping = false;
 }
 

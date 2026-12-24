@@ -93,6 +93,23 @@ export function pruneOldFiles(dir: string, prefix: string, keep: number): void {
   } catch {}
 }
 
+// Overwrite an existing file through a temp file and rename, keeping its mode,
+// so a full disk or a kill mid-write leaves the old content intact.
+export function replaceFile(file: string, text: string): void {
+  const target = fs.realpathSync(file);
+  const mode = fs.statSync(target).mode & 0o777;
+  const temporary = `${target}.snapclaw-tmp`;
+  try {
+    fs.rmSync(temporary, { force: true });
+    fs.writeFileSync(temporary, text, { mode: 0o600 });
+    fs.chmodSync(temporary, mode);
+    fs.renameSync(temporary, target);
+  } catch (err) {
+    fs.rmSync(temporary, { force: true });
+    throw err;
+  }
+}
+
 interface CmdResult {
   code: number;
   output: string;
