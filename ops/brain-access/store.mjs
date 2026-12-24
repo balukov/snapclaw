@@ -45,9 +45,16 @@ export function createStore(vault, state, agent = 'snapclaw') {
       let goal = fs.existsSync(mapping) ? JSON.parse(read(mapping)) : null;
       if (args.action === 'start') {
         if (typeof args.title !== 'string' || !args.title.trim() || args.title.length > 200) throw Error('Goal title required (max 200 characters)');
-        // Repeated start after reconnect is idempotent. A different goal gets a new note.
-        if (!goal || goal.title !== args.title) {
-          goal = { id: randomUUID(), title: args.title, date: today(), status: 'active' };
+        // Repeated start after reconnect is idempotent. An unfinished earlier goal is
+        // resumed by title; any other title, or a done goal, gets a new note.
+        if (!goal || goal.title !== args.title || goal.status === 'done') {
+          // The current goal stays at the top level, so files with a single goal still read.
+          const { others = [], ...current } = goal ?? {};
+          const open = [current, ...others].filter(g => g.id && g.status !== 'done');
+          const found = open.find(g => g.title === args.title);
+          goal = { ...(found ?? { id: randomUUID(), title: args.title, date: today() }), status: 'active',
+            // shortcut: 100 unfinished goals keep the file under read()'s size limit; raise both if that is ever too few.
+            others: open.filter(g => g !== found).slice(0, 100) };
           atomic(mapping, JSON.stringify(goal));
         }
       }

@@ -21,7 +21,7 @@ const TOOLS = [
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: { type: 'object', additionalProperties: false, properties: { page: { type: 'string' } } } },
   { name: 'brain_session', title: 'Save Claude session note',
-    description: 'Record the current goal in Brain (save-session). start with the goal title, read the note, then save the merged Markdown body (sections Согласовано, Сделано, Открыто, Следующий шаг; no frontmatter) with the returned revision. Set status paused or done only when the owner switches goals or confirms. Start a different title only when the owner switches goals. The server chooses the path.',
+    description: 'Record the current goal in Brain (save-session). start with the goal title, read the note, then save the merged Markdown body (sections Согласовано, Сделано, Открыто, Следующий шаг; no frontmatter) with the returned revision. Set status paused or done only when the owner switches goals or confirms. Start a different title only when the owner switches goals; the exact title of an unfinished earlier goal resumes its note. The server chooses the path.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: { type: 'object', additionalProperties: false, required: ['action'], properties: {
       action: { type: 'string', enum: ['start', 'read', 'save'] }, title: { type: 'string', maxLength: 200 },

@@ -9,7 +9,8 @@ on loopback and disallows password login and forwarding.
 Daytime knowledge access is through `brain_wiki` and `brain_session`. The
 gateway selects the current note from a persistent, host-session-key mapping;
 the model cannot supply a pathname or another session key. A different goal
-title starts a different note. Old notes remain untouched. Restarting reuses
+title starts a different note; the title of an earlier unfinished goal resumes its
+note, and a `done` goal is never reopened. Old notes remain untouched. Restarting reuses
 the same association. Writes require the revision returned by the last read.
 
 The worker can edit projects in its own workspace, but does not inherit host
