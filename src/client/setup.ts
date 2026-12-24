@@ -330,6 +330,14 @@ function connectDashTerminal(): void {
     dashTerm.open($("dashTerminal"));
     dashFit.fit();
     window.addEventListener("resize", () => dashFit?.fit());
+    // Once per terminal, not per connection: both write to the current dashWs.
+    dashTerm.onData((d: string) => {
+      if (dashWs && dashWs.readyState === WebSocket.OPEN) dashWs.send(d);
+    });
+    dashTerm.onResize((s: { cols: number; rows: number }) => {
+      if (dashWs && dashWs.readyState === WebSocket.OPEN)
+        dashWs.send(JSON.stringify({ type: "resize", cols: s.cols, rows: s.rows }));
+    });
   }
 
   dashTerm.clear();
@@ -350,13 +358,6 @@ function connectDashTerminal(): void {
       dashWs.onmessage = (e: MessageEvent) => dashTerm!.write(e.data as string);
       dashWs.onclose = () => dashTerm!.writeln("\r\n\x1b[1;33mDisconnected.\x1b[0m");
       dashWs.onerror = () => dashTerm!.writeln("\r\n\x1b[1;31mConnection error.\x1b[0m");
-      dashTerm!.onData((d: string) => {
-        if (dashWs && dashWs.readyState === WebSocket.OPEN) dashWs.send(d);
-      });
-      dashTerm!.onResize((s: { cols: number; rows: number }) => {
-        if (dashWs && dashWs.readyState === WebSocket.OPEN)
-          dashWs.send(JSON.stringify({ type: "resize", cols: s.cols, rows: s.rows }));
-      });
     })
     .catch((e: Error) => dashTerm!.writeln(`\x1b[1;31mFailed: ${e}\x1b[0m`));
 }
