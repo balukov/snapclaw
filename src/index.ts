@@ -24,6 +24,7 @@ import * as gateway from "./gateway.js";
 import * as sync from "./sync.js";
 import { ensurePersistentLinks, runCmd, redactSecrets, sleep } from "./utils.js";
 import { countAuthProfiles, dashboardFragment } from "./upgrade.js";
+import { clientIp, lockoutRemaining, loginAttempts, recordLoginFail } from "./login.js";
 import { channelsReadyOnVolume, markChannelsReadyOnVolume } from "./pairing.js";
 
 // --- Auth ---
@@ -44,44 +45,6 @@ function makeSessionToken(): string {
   const hmac = crypto.createHmac("sha256", SESSION_SECRET);
   hmac.update(SETUP_PASSWORD);
   return hmac.digest("hex");
-}
-
-// --- Login brute-force protection ---
-// The whole security model rests on SETUP_PASSWORD (OpenClaw device auth is
-// delegated away) and the panel sits on a public domain — so throttle guesses
-// per client IP.
-const LOGIN_MAX_FAILS = 5;
-const LOGIN_WINDOW_MS = 15 * 60_000;
-const loginAttempts = new Map<
-  string,
-  { fails: number; first: number; lockedUntil: number }
->();
-
-function clientIp(req: http.IncomingMessage): string {
-  const xff = (req.headers["x-forwarded-for"] as string | undefined)
-    ?.split(",")[0]
-    ?.trim();
-  return xff || req.socket.remoteAddress || "unknown";
-}
-
-// Remaining lockout in ms (0 if not locked).
-function lockoutRemaining(ip: string): number {
-  const e = loginAttempts.get(ip);
-  if (!e) return 0;
-  return e.lockedUntil > Date.now() ? e.lockedUntil - Date.now() : 0;
-}
-
-function recordLoginFail(ip: string): void {
-  const now = Date.now();
-  const e = loginAttempts.get(ip) ?? { fails: 0, first: now, lockedUntil: 0 };
-  if (now - e.first > LOGIN_WINDOW_MS) {
-    e.fails = 0;
-    e.first = now;
-    e.lockedUntil = 0;
-  }
-  e.fails++;
-  if (e.fails >= LOGIN_MAX_FAILS) e.lockedUntil = now + LOGIN_WINDOW_MS;
-  loginAttempts.set(ip, e);
 }
 
 // Verify a submitted password (constant-time) with per-IP lockout. Returns
@@ -229,9 +192,18 @@ function sendFile(
   }
 }
 
+const MAX_BODY_BYTES = 1_000_000;
+class BodyTooLargeError extends Error {}
+
 async function readBody(req: http.IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
+  let size = 0;
+  // destroyOnReturn: false keeps the socket open so the 413 can be sent.
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY_BYTES) throw new BodyTooLargeError();
+    chunks.push(chunk as Buffer);
+  }
   return Buffer.concat(chunks);
 }
 
@@ -834,6 +806,13 @@ const server = http.createServer(async (req, res) => {
     setSecurityHeaders(req, res);
     await handleRequest(req, res);
   } catch (err) {
+    if (err instanceof BodyTooLargeError) {
+      res.writeHead(413);
+      res.end("Payload Too Large");
+      // Discard the rest: closing mid-upload resets the client before it reads the 413.
+      req.resume();
+      return;
+    }
     console.error("[server]", err);
     if (!res.headersSent) {
       res.writeHead(500);
@@ -844,6 +823,10 @@ const server = http.createServer(async (req, res) => {
 
 // WebSocket upgrade
 server.on("upgrade", (req, socket, head) => {
+  // Until the gateway answers nothing else listens, and an unhandled reset would
+  // end the whole process.
+  socket.on("error", () => socket.destroy());
+
   const url = req.url ?? "";
 
   // Terminal WebSocket

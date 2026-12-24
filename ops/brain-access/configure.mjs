@@ -42,9 +42,14 @@ if (process.argv[2] === '--apply') {
   const seed = root + '/daytime-seed';
   fs.mkdirSync(seed + '/skills/save-session', { recursive: true });
   for (const name of ['AGENTS.md', 'SOUL.md', 'IDENTITY.md', 'skills/save-session/SKILL.md']) {
-    fs.copyFileSync(root + '/workspace/' + name, seed + '/' + name);
+    // The vault is edited from Obsidian: a renamed note must not stop the container.
+    try { fs.copyFileSync(root + '/workspace/' + name, seed + '/' + name); }
+    catch (err) { console.warn(`[brain-access] WARNING: ${name} not copied from the vault, keeping the previous copy (${err.message})`); }
   }
-  fs.appendFileSync(seed + '/AGENTS.md', '\n\n## SnapClaw memory tools\n\nYou are the daytime snapclaw agent. Your shell workspace is isolated from Brain. Read wiki with brain_wiki (start with index.md). Follow save-session after meaningful results: brain_session start with the goal title, read, then save the merged body with its revision. The host retains the association across restarts. Call read to recover the current goal; do not start a different goal merely because the application restarted. Do not save via shell files: only brain_session writes the synchronized Brain note. When a tool is unavailable, report the limitation; do not try to bypass it.\n');
+  const agents = seed + '/AGENTS.md';
+  const memoryTools = '\n\n## SnapClaw memory tools\n\nYou are the daytime snapclaw agent. Your shell workspace is isolated from Brain. Read wiki with brain_wiki (start with index.md). Follow save-session after meaningful results: brain_session start with the goal title, read, then save the merged body with its revision. The host retains the association across restarts. Call read to recover the current goal; do not start a different goal merely because the application restarted. Do not save via shell files: only brain_session writes the synchronized Brain note. When a tool is unavailable, report the limitation; do not try to bypass it.\n';
+  // A kept copy already has the section.
+  if (!fs.existsSync(agents) || !fs.readFileSync(agents, 'utf8').includes(memoryTools)) fs.appendFileSync(agents, memoryTools);
   const file = root + '/openclaw.json';
   const cfg = configure(JSON.parse(fs.readFileSync(file, 'utf8')), root);
   fs.writeFileSync(file + '.brain-tmp', JSON.stringify(cfg, null, 2), { mode: 0o600 });

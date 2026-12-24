@@ -25,6 +25,7 @@ const REDIRECT = "https://claude.ai/api/mcp/auth_callback";
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "snapclaw-recovery-")));
 const STATE = path.join(root, "data", ".openclaw");
 const LOG = path.join(root, "calls.log");
+const GATEWAY_BOOT = path.join(root, "gateway-boot");
 const PATH = fakeBin(root);
 let server = null;
 const children = [];
@@ -59,7 +60,7 @@ const freePort = () =>
     });
   });
 
-async function boot(version, { expectGateway = "running" } = {}) {
+async function boot(version, { expectGateway = "running", expectSync = true } = {}) {
   if (server) await shutdown();
   const port = await freePort();
   const env = { ...process.env };
@@ -74,6 +75,7 @@ async function boot(version, { expectGateway = "running" } = {}) {
     FAKE_LOG: LOG,
     FAKE_OPENCLAW_VERSION: version,
     FAKE_OB_CONFIGURED: "1",
+    FAKE_GATEWAY_BOOT: GATEWAY_BOOT,
     FAKE_DOCTOR_RENAMES_PAIRING: "1",
   });
   const child = spawn(process.execPath, ["--no-warnings", new URL("../dist/index.js", import.meta.url).pathname], {
@@ -92,7 +94,7 @@ async function boot(version, { expectGateway = "running" } = {}) {
     await shutdown();
     assert.fail(`boot did not settle (${expectGateway}):\n${output}`);
   }
-  assert.ok(await until(() => alive(pid("fake-ob.pid")), 5_000), "Obsidian Sync client running after boot");
+  if (expectSync) assert.ok(await until(() => alive(pid("fake-ob.pid")), 5_000), "Obsidian Sync client running after boot");
   return server;
 }
 
@@ -281,10 +283,75 @@ test("crashes: the gateway and the sync client come back by themselves; Brain an
   assert.equal(await shutdown(), 0);
 });
 
+test("a gateway that dies while still booting is started again", async () => {
+  fs.writeFileSync(GATEWAY_BOOT, "crash");
+  const before = calls("gateway run").length;
+  await boot(NEW);
+  assert.ok(await until(() => calls("gateway run").length === before + 2, 10_000), server.log());
+  assert.ok(await until(async () => (await healthGateway()) === "running", 5_000));
+  assert.equal(await shutdown(), 0);
+});
+
+test("Restart while the gateway is still booting ends with a running gateway", async () => {
+  fs.writeFileSync(GATEWAY_BOOT, "hang");
+  const before = calls("gateway run").length;
+  await boot(NEW, { expectSync: false }); // Sync starts after the gateway's start settles
+  assert.ok(await until(() => calls("gateway run").length === before + 1 && !fs.existsSync(GATEWAY_BOOT), 5_000));
+  const r = await fetch(server.base + "/snapclaw/api/console/run", {
+    method: "POST",
+    headers: { cookie, "content-type": "application/json" },
+    body: JSON.stringify({ cmd: "gateway.restart" }),
+  });
+  assert.equal((await r.json()).ok, true);
+  assert.equal(await healthGateway(), "running");
+  await sleep(1500);
+  assert.equal(calls("gateway run").length, before + 2, "exactly one new start");
+  assert.ok(!server.log().includes("auto-restart"), server.log());
+  assert.equal(await shutdown(), 0);
+});
+
+test("public surface: forged X-Forwarded-For, oversized login body and a dropped WebSocket", async () => {
+  await boot(NEW);
+  const login = (password, headers = {}) =>
+    fetch(server.base + "/snapclaw/login", {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
+      body: new URLSearchParams({ password }),
+    });
+
+  let page;
+  for (let i = 0; i < 6; i++) {
+    const r = await login("wrong", { "x-real-ip": "203.0.113.9", "x-forwarded-for": `198.51.100.${i}` });
+    page = await r.text();
+  }
+  assert.match(page, /Too many attempts/);
+  assert.equal((await login(PASSWORD, { "x-real-ip": "203.0.113.9" })).status, 200, "locked out even with the right password");
+  assert.equal((await login(PASSWORD, { "x-real-ip": "203.0.113.10" })).status, 302, "another client is not affected");
+
+  const big = await login("x".repeat(20_000_000));
+  assert.equal(big.status, 413);
+  assert.equal((await login(PASSWORD)).status, 302, "a normal login still works");
+
+  const upgrades = calls("upgrade").length;
+  const socket = net.connect(Number(new URL(server.base).port), "127.0.0.1");
+  socket.on("error", () => {});
+  socket.write(
+    `GET /ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\nCookie: ${cookie}\r\n\r\n`,
+  );
+  assert.ok(await until(() => calls("upgrade").length === upgrades + 1, 5_000), "the upgrade reached the gateway");
+  socket.resetAndDestroy();
+  await sleep(1000);
+  assert.equal(server.child.exitCode, null, server.log());
+  assert.equal(await healthGateway(), "running");
+  assert.equal(await shutdown(), 0);
+});
+
 test("rollback to the older image without restoring: gateway refuses, no downgrade doctor, Brain stays up", async () => {
   await boot(OLD, { expectGateway: "failed" });
   assert.ok(server.log().includes("REFUSING TO START"), server.log());
   assert.equal(calls(`${OLD} doctor`).length, 0, "the older doctor never touches migrated state");
+  assert.ok(!server.log().includes("auto-restart"), "a refusal is not retried");
   assert.equal(marker(), NEW, "marker still names the version that migrated the volume");
   assert.equal(config().meta?.migratedBy, NEW);
   assert.equal(await healthGateway(), "down");

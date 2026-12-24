@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { WORKSPACE_DIR } from "./config.js";
-import { runCmd } from "./utils.js";
+import { redactSecrets, runCmd } from "./utils.js";
 
 export type SyncState = "running" | "configured" | "not-configured";
 
@@ -27,28 +27,41 @@ export function state(): SyncState {
   return configured ? "configured" : "not-configured";
 }
 
-export async function isConfigured(): Promise<boolean> {
+// `ob sync-status` exits 3 when the vault was never set up and 2 when its setup is
+// incomplete. Both need the owner, and so does a missing `ob`. Anything else (1, or
+// the timeout) is a failed check that says nothing about the setup.
+async function checkConfigured(): Promise<"yes" | "no" | "unknown"> {
   const r = await runCmd("ob", ["sync-status", "--path", WORKSPACE_DIR, "--json"], 20_000);
   configured = r.code === 0;
-  return configured;
+  if (configured) return "yes";
+  if (r.code === 2 || r.code === 3 || r.output.includes("spawn ob ENOENT")) return "no";
+  console.warn(`[sync] ob sync-status failed code=${r.code}: ${redactSecrets(r.output.trim())}`);
+  return "unknown";
 }
 
 export async function ensure(): Promise<SyncState> {
   if (isRunning()) return "running";
-  if (!(await isConfigured())) return "not-configured";
+  const check = await checkConfigured();
+  if (check === "unknown") scheduleRestart(Date.now(), retryEnsure);
+  if (check !== "yes") return "not-configured";
+  attempt = 0;
   start();
   return state();
 }
 
-function scheduleRestart(startedAt: number): void {
+function retryEnsure(): void {
+  ensure().catch((err) => console.error("[sync] check failed:", err));
+}
+
+function scheduleRestart(startedAt: number, retry = start): void {
   if (stopping || restartTimer) return;
   if (Date.now() - startedAt > STABLE_UPTIME_MS) attempt = 0;
   const delay = nextBackoffMs(attempt);
   attempt++;
-  console.warn(`[sync] restart in ${delay}ms (attempt #${attempt})`);
+  console.warn(`[sync] retry in ${delay}ms (attempt #${attempt})`);
   restartTimer = setTimeout(() => {
     restartTimer = null;
-    start();
+    retry();
   }, delay);
 }
 

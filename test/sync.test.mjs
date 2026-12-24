@@ -47,6 +47,29 @@ test("sync: not set up means nothing is started", async () => {
   assert.equal(obPid(), null);
 });
 
+test("sync: a failed check at boot is retried; a vault that was never set up is left alone", async (t) => {
+  process.env.FAKE_OB_CONFIGURED = "1";
+  process.env.FAKE_OB_FAIL_ONCE = path.join(root, "fail-once");
+  process.env.FAKE_LOG = path.join(root, "calls.log");
+  t.after(async () => {
+    delete process.env.FAKE_LOG;
+    fs.rmSync(pidFile, { force: true });
+  });
+  const checks = () => fs.readFileSync(process.env.FAKE_LOG, "utf8").split("\n").filter((l) => l.startsWith("ob sync-status")).length;
+
+  process.env.FAKE_OB_CONFIGURED = "0";
+  assert.equal(await ensure(), "not-configured");
+  await sleep(5500);
+  assert.equal(checks(), 1, "no retry when ob says there is no setup");
+
+  process.env.FAKE_OB_CONFIGURED = "1";
+  fs.writeFileSync(process.env.FAKE_OB_FAIL_ONCE, "");
+  assert.equal(await ensure(), "not-configured");
+  assert.ok(await until(() => state() === "running" && obPid() && alive(obPid()), 8000), "started without anyone pressing Check");
+  assert.equal(checks(), 3);
+  await stop();
+});
+
 test("sync: resumes after the client dies, stays down after stop, comes back on the next ensure", async (t) => {
   process.env.FAKE_OB_CONFIGURED = "1";
   t.after(() => stop());
